@@ -23,7 +23,7 @@ export type LeanIMTPlusHashFunctions<N = bigint> = {
  * on the record itself.
  *
  * Three structural states are encoded purely by the field values:
- *  - sentinel (always at index 0): `value = 0`, `nextValue = firstReal > 0`.
+ *  - sentinel (always at index 0): `value = 0`, `nextValue` = smallest active value or `0`.
  *  - active user leaf:              `value > 0`.
  *  - tombstone (after `remove`):    `value = 0`, `nextValue = 0`.
  */

@@ -29,9 +29,11 @@ function walkPath<N>(leaf: N, index: number, siblings: N[], internalHash: (a: N,
  * prevents an attacker from repackaging an internal node as a leaf.
  *
  * Three leaf states are encoded via the field values themselves:
- *   - sentinel  (index 0): `value = 0`, `nextValue = firstReal > 0`.
+ *   - sentinel  (index 0): `value = 0`, `nextValue` = smallest active value or `0`.
  *   - active:               `value > 0`.
  *   - tombstone (removed):  `value = 0`, `nextValue = 0`.
+ *
+ * An empty tree is just the sentinel `{0, 0}`.
  *
  * Predecessor lookup is backed by an injected `OrderedIndex<N>` (a
  * self-balancing tree by default). Pass a custom factory to swap in a
@@ -79,8 +81,8 @@ export default class LeanIMTPlus<N = bigint> {
         this._one = one
         this._lt = lt
         this._indexFactory = orderedIndex
-        this._nodes = [[]]
-        this._leaves = []
+        this._leaves = [{ value: zero, nextValue: zero }]
+        this._nodes = [[hashes.leaf(zero, zero, one)]]
         this._index = orderedIndex(lt)
 
         if (values.length > 0) this.insertMany(values)
@@ -193,12 +195,10 @@ export default class LeanIMTPlus<N = bigint> {
     /**
      * Generates a proof for `value`. Returns a membership proof
      * (`proofType: 0`) if `value` is in the tree, or a non-membership
-     * proof (`proofType: 1`) otherwise. Throws if the tree is empty or
-     * `value === zero`.
+     * proof (`proofType: 1`) otherwise. Throws if `value === zero`.
      */
     public generateProof(value: N): LeanIMTPlusProof<N> {
         if (this._eq(value, this._zero)) throw new Error("zero is reserved for the sentinel and tombstones")
-        if (this._leaves.length === 0) throw new Error("Tree is empty")
 
         const idx = this.indexOf(value)
         if (idx !== -1) return this._buildProof(0, value, idx)
@@ -345,32 +345,11 @@ export default class LeanIMTPlus<N = bigint> {
      * leaf is the sentinel at index 0.
      */
     private _findLowLeafIndex(v: N): number {
-        const predIdx = this._index.predecessor(v)
-        if (predIdx !== null) return predIdx
-        if (this._leaves.length > 0) return 0
-        throw new Error("invariant violated: tree is empty, cannot locate a low leaf")
+        return this._index.predecessor(v) ?? 0
     }
 
     private _insertOne(v: N, modified: Set<number>, reuseSlot?: number) {
         if (this._eq(v, this._zero)) throw new Error("Cannot insert the zero value")
-
-        // True first-ever insert: append sentinel `{0, v}` then `{v, 0}`.
-        if (this._leaves.length === 0) {
-            this._appendLeaf({ value: this._zero, nextValue: v }, modified)
-            const idx = this._appendLeaf({ value: v, nextValue: this._zero }, modified)
-            this._index.insert(v, idx)
-            return
-        }
-
-        // Drained tree (only sentinel/tombstones, no active values):
-        // rewrite the sentinel and place the new leaf.
-        if (this._index.size === 0) {
-            this._writeLeaf(0, { value: this._zero, nextValue: v })
-            modified.add(0)
-            const newIdx = this._placeLeaf({ value: v, nextValue: this._zero }, modified, reuseSlot)
-            this._index.insert(v, newIdx)
-            return
-        }
 
         const lowIdx = this._findLowLeafIndex(v)
         const low = this._leaves[lowIdx]
@@ -464,6 +443,9 @@ export default class LeanIMTPlus<N = bigint> {
      */
     private _validateConsistency() {
         const leafLevel = this._nodes[0]
+        if (this._leaves.length === 0 || !this._eq(this._leaves[0].value, this._zero)) {
+            throw new Error("import: the leaf at index 0 must be the sentinel (value = zero)")
+        }
         if (leafLevel.length !== this._leaves.length) {
             throw new Error("import: leaf count does not match level-0 nodes")
         }
