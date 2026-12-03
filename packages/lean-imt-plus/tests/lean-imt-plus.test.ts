@@ -21,11 +21,15 @@ function leafValues<N>(tree: LeanIMTPlus<N>): Set<N> {
 
 describe("LeanIMTPlus", () => {
     describe("construction", () => {
-        it("starts empty", () => {
+        it("starts empty with only the sentinel {0, 0}", () => {
             const t = newTree()
             expect(t.size).toBe(0)
             expect(t.depth).toBe(0)
             expect(t.leaves).toEqual([])
+            expect(t.root).toBe(hashes.leaf(0n, 0n, 1n))
+            const exported = JSON.parse(t.export()) as { nodes: string[][]; leaves: unknown[] }
+            expect(exported.leaves).toEqual([{ value: "0", nextValue: "0" }])
+            expect(exported.nodes).toEqual([[hashes.leaf(0n, 0n, 1n).toString()]])
         })
 
         it("constructor accepts initial values", () => {
@@ -52,6 +56,94 @@ describe("LeanIMTPlus", () => {
             expect(t.leaves[0].value).toBe(42n)
             expect(t.leaves[0].nextValue).toBe(0n)
             expect(leafValues(t)).toEqual(new Set([42n]))
+        })
+
+        it("rewrites the sentinel in place and appends the first value at index 1", () => {
+            const t = newTree()
+            t.insert(42n)
+
+            const exported = JSON.parse(t.export()) as { leaves: { value: string; nextValue: string }[] }
+            expect(exported.leaves).toEqual([
+                { value: "0", nextValue: "42" },
+                { value: "42", nextValue: "0" }
+            ])
+            expect(t.depth).toBe(1)
+            expect(t.root).toBe(hashes.internal(hashes.leaf(0n, 42n, 1n), hashes.leaf(42n, 0n, 1n)))
+            expect(t.indexOf(42n)).toBe(1)
+        })
+    })
+
+    describe("empty tree", () => {
+        it("generates a verifiable non-membership proof against the sentinel", () => {
+            const t = newTree()
+            const p = t.generateProof(5n)
+
+            expect(p.proofType).toBe(1)
+            expect(p.root).toBe(hashes.leaf(0n, 0n, 1n))
+            expect(p.leaf).toEqual({ value: 0n, nextValue: 0n })
+            expect(p.leafIndex).toBe(0)
+            expect(p.siblings).toEqual([])
+            expect(t.verifyProof(p)).toBe(true)
+            expect(LeanIMTPlus.verifyProof(p, hashes)).toBe(true)
+        })
+
+        it("rejects a forged membership proof against the empty root", () => {
+            const t = newTree()
+            const p = t.generateProof(5n)
+            expect(t.verifyProof({ ...p, proofType: 0 })).toBe(false)
+        })
+
+        it("a tree emptied by removals keeps its tombstones, so its root differs from the empty root", () => {
+            const t = newTree()
+            t.insertMany([10n, 20n])
+            t.remove(10n)
+            t.remove(20n)
+
+            expect(t.size).toBe(0)
+            expect(t.depth).toBe(2) // sentinel + 2 tombstones
+            expect(t.root).not.toBe(newTree().root)
+
+            // Non-membership still goes through the sentinel at index 0.
+            const p = t.generateProof(15n)
+            expect(p.proofType).toBe(1)
+            expect(p.leaf).toEqual({ value: 0n, nextValue: 0n })
+            expect(p.leafIndex).toBe(0)
+            expect(t.verifyProof(p)).toBe(true)
+        })
+
+        it("update on a single-value tree goes through the sentinel", () => {
+            const t = newTree()
+            t.insert(10n)
+            t.update(10n, 30n)
+
+            const fresh = newTree()
+            fresh.insert(30n)
+            expect(t.root).toBe(fresh.root)
+            expect(t.indexOf(30n)).toBe(1)
+        })
+
+        it("export/import round-trips the empty tree", () => {
+            const t = newTree()
+            const restored = LeanIMTPlus.import<bigint>(hashes, t.export())
+            expect(restored.root).toBe(t.root)
+            expect(restored.depth).toBe(0)
+            expect(restored.size).toBe(0)
+        })
+
+        it("rejects an import whose index-0 leaf is not a sentinel", () => {
+            const data = JSON.stringify({
+                version: 1,
+                nodes: [[hashes.leaf(5n, 0n, 1n).toString()]],
+                leaves: [{ value: "5", nextValue: "0" }]
+            })
+            expect(() => LeanIMTPlus.import<bigint>(hashes, data)).toThrow(/sentinel/i)
+        })
+
+        it("rejects an import with no leaves (no sentinel)", () => {
+            for (const nodes of [[[]], [], [["123"], ["456"]]]) {
+                const data = JSON.stringify({ version: 1, nodes, leaves: [] })
+                expect(() => LeanIMTPlus.import<bigint>(hashes, data)).toThrow(/sentinel/i)
+            }
         })
     })
 
@@ -363,9 +455,8 @@ describe("LeanIMTPlus", () => {
             expect(tree.verifyProof({ ...p, leafIndex: 2 ** p.siblings.length - 1 })).toBe(false)
         })
 
-        it("throws on zero or empty tree", () => {
+        it("throws on zero", () => {
             expect(() => tree.generateProof(0n)).toThrow(/sentinel/i)
-            expect(() => newTree().generateProof(5n)).toThrow(/empty/i)
         })
     })
 
@@ -554,11 +645,9 @@ describe("LeanIMTPlus", () => {
         // These defensive branches are unreachable through the public API
         // (every caller pre-checks the precondition), so exercise them
         // directly to lock in the guard behavior.
-        it("_findLowLeafIndex throws when the tree has no leaves", () => {
+        it("_findLowLeafIndex falls back to the sentinel in an empty tree", () => {
             const t = newTree()
-            expect(() => (t as unknown as { _findLowLeafIndex(v: bigint): number })._findLowLeafIndex(5n)).toThrow(
-                /tree is empty/i
-            )
+            expect((t as unknown as { _findLowLeafIndex(v: bigint): number })._findLowLeafIndex(5n)).toBe(0)
         })
 
         it("_buildProof throws for an out-of-range physical index", () => {
@@ -590,42 +679,23 @@ describe("LeanIMTPlus", () => {
         })
     })
 
-    describe("degenerate single-node tree", () => {
-        // A depth-0 tree (a single level-0 node) cannot arise from the public
-        // insert path — the first insert always writes a sentinel plus a leaf —
-        // but an `import` can reconstruct one. It exercises the `size <= 1` /
-        // `depth === 0` / empty-path branches that a two-node-minimum tree skips.
-        const singleNode = () => {
-            const value = 5n
-            const nextValue = 0n
-            const commitment = hashes.leaf(value, nextValue, 1n).toString()
-            const data = JSON.stringify({
-                version: 1,
-                nodes: [[commitment]],
-                leaves: [{ value: value.toString(), nextValue: nextValue.toString() }]
-            })
-            return LeanIMTPlus.import<bigint>(hashes, data, { validate: true })
-        }
-
-        it("imports and validates a single-node tree", () => {
-            const t = singleNode()
-            expect(t.depth).toBe(0)
-            expect(t.root).toBe(hashes.leaf(5n, 0n, 1n))
-        })
-
+    describe("depth-0 tree (sentinel only)", () => {
+        // The empty tree is a single level-0 node (the sentinel), which
+        // exercises the `size <= 1` / `depth === 0` / empty-path branches.
         it("_recompute handles a depth-0 tree", () => {
-            const t = singleNode()
+            const t = newTree()
             const recompute = (t as unknown as { _recompute(m: Set<number>): void })._recompute.bind(t)
             expect(() => recompute(new Set<number>([0]))).not.toThrow()
             expect(t.depth).toBe(0)
+            expect(t.root).toBe(hashes.leaf(0n, 0n, 1n))
         })
 
         it("_buildProof produces an empty path for a depth-0 tree", () => {
-            const t = singleNode()
+            const t = newTree()
             const build = (
                 t as unknown as { _buildProof(type: 0 | 1, v: bigint, i: number): LeanIMTPlusProof<bigint> }
             )._buildProof.bind(t)
-            const proof = build(0, 5n, 0)
+            const proof = build(1, 5n, 0)
             expect(proof.leafIndex).toBe(0)
             expect(proof.siblings).toEqual([])
         })

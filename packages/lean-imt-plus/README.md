@@ -60,7 +60,7 @@ LeanIMT+ is a sorted incremental Merkle tree where:
 -   Each leaf commits to its data as `leafHash = H_leaf(value, nextValue, TAG_LEAF)`, a **3-input** hash that is domain-separated from the 2-input internal-node hash. This prevents a second-preimage attack in which an attacker repackages an internal node as a leaf.
 -   Parent nodes follow the LeanIMT construction: `parent = H_internal(left, right)`. When a level has an odd number of nodes, the unpaired node is promoted unchanged to the next level (no zero hash, no extra hash call).
 
-`0` is **not** a valid value: it is reserved as the sentinel value (index `0`) and as the end-of-list marker, so the last leaf in the linked list always has `nextValue = 0`. `remove` tombstones a slot (`{0, 0}`) instead of deleting it and never reuses it; a verifier-side replay guard prevents a removed slot from being presented as a low leaf.
+`0` is **not** a valid value: it is reserved as the sentinel value (index `0`) and as the end-of-list marker, so the last leaf in the linked list always has `nextValue = 0`. An empty tree is just the sentinel `{0, 0}`. `remove` tombstones a slot (`{0, 0}`) instead of deleting it and never reuses it; a verifier-side replay guard prevents a removed slot from being presented as a low leaf.
 
 Predecessor lookups are served by a pluggable **ordered index** (a self-balancing AVL tree by default), so `find` / `predecessor` / `insert` / `remove` run in `O(log n)`. A different ordered structure (skip list, B+ tree, …) can be injected via the `orderedIndex` factory without touching the tree code.
 
